@@ -164,3 +164,23 @@ dialog.picker[open]{display:flex}
 .selbar .btn.primary:hover{background:#F3F4F6}
 .selbar .btn.ghost{border-color:transparent}
 .pk-list .avail{font-size:13px;font-weight:600}
+
+/* pièces jointes */
+.drop{display:flex;flex-direction:column;gap:8px;align-items:center;justify-content:center;text-align:center;border:1.5px dashed #C9C6C0;border-radius:12px;padding:18px;cursor:pointer;background:#FCFBF9;margin:0;font-weight:400;color:var(--muted);transition:.12s}
+.drop:hover,.drop.over{border-color:var(--ink);background:#F6F5F2}
+.drop.has{border-style:solid;border-color:var(--brand);background:var(--brand-soft)}
+.drop input[type=file]{display:none}
+.drop-t b{color:var(--ink)}
+.drop-list{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.att-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;margin:10px 0 16px}
+.att{display:flex;gap:12px;border:1px solid var(--line);border-radius:12px;padding:10px;background:#fff}
+.att-thumb{flex:none;width:76px;height:96px;border-radius:8px;overflow:hidden;background:var(--soft);display:grid;place-items:center;border:1px solid var(--line)}
+.att-thumb img{width:100%;height:100%;object-fit:cover}
+.att-pdf{font-weight:700;font-size:13px;color:#fff;background:#B42318;padding:6px 8px;border-radius:6px;letter-spacing:.5px}
+.att-body{flex:1;min-width:0}
+.att-body input[type=text]{padding:6px 9px;font-weight:600}
+.att-meta{font-size:12px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.att-mode{width:auto;padding:5px 8px;font-size:13px}
+.att-mode.m-pdf{border-color:#B9CCE3}.att-mode.m-mail{border-color:#C6E7D5}.att-mode.m-interne{border-color:var(--line);color:var(--muted)}
+.att-n{display:inline-flex;align-items:center;gap:2px;font-size:12px;font-weight:500;color:var(--muted);margin-left:4px}
+.att-n .clip,svg.clip{width:13px;height:13px}

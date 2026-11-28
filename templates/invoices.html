@@ -35,7 +35,7 @@
   {% set expired = Q and i.status in ('brouillon','envoyé') and i.valid_until and i.valid_until < today %}
   <tr class="click" onclick="location='{{ url_for('invoice_view', iid=i.id) }}'">
     <td onclick="event.stopPropagation()"><input type="checkbox" name="ids" value="{{ i.id }}" data-n="{{ i.number }}" data-st="{{ i.status }}" onchange="upd()"></td>
-    <td class="strong">{{ i.number }}</td><td class="muted">{{ i.issue_date|fdate }}</td>
+    <td class="strong">{{ i.number }}{% if i.n_att %} <span class="att-n" title="{{ i.n_att }} pièce(s) jointe(s)"><svg class="clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>{{ i.n_att }}</span>{% endif %}</td><td class="muted">{{ i.issue_date|fdate }}</td>
     <td>{{ i.client_name }}</td><td class="muted">{{ i.event_name or '—' }}</td>
     <td class="muted">{{ (i.valid_until if Q else i.due_date)|fdate }}</td>
     <td><span class="badge {{ 'late' if late else ('expired' if expired else i.status) }}">{{ 'En retard' if late else ('Expiré' if expired else ST[i.status]) }}</span>

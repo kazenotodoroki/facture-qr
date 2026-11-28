@@ -33,6 +33,17 @@ Logiciel de facturation suisse pour indépendants et petites structures du spect
   - **Bon de retour** : quantité sortie, case « Rentré » à remplir, case OK, état / remarques, signatures
   - Depuis une facture ou un devis, ou **pour une période** depuis l'inventaire (tous les départs ou retours du jour, un document par page)
 
+### Pièces jointes
+- Joignez des **images (JPG, PNG, WEBP, GIF) ou des PDF** à une facture ou un devis : justificatifs de frais à rembourser, tickets, factures d'hôtel, plans, photos…
+- À la création (étape « Pièces jointes », glisser-déposer) ou plus tard depuis la fiche du document
+- Pour chaque pièce, au choix :
+  - **annexe du PDF** : ajoutée à la fin du PDF de la facture (images mises en page sur A4, droites même si la photo a été prise de travers ; PDF ajoutés tels quels), et listée sous la remarque (« Annexes : 1. Ticket essence… ») ;
+  - **fichier séparé dans l'e-mail** : envoyé à côté du PDF ;
+  - **interne** : gardée avec la facture, jamais envoyée au client.
+- Libellé modifiable, ordre réglable, aperçu ; un trombone signale les documents qui ont des pièces dans la liste
+- Copiées avec le devis quand il devient une facture ; sauvegardées avec le reste
+- Photos iPhone (HEIC) : exportez-les en JPG, ou installez le module optionnel `pillow-heif`
+
 ### E-mail, archives, sauvegarde
 - Envoi par **e-mail** avec le PDF en pièce jointe (aucun lien à télécharger), mise en page sobre, **couleurs personnalisables** avec aperçu en direct, textes distincts pour factures et devis
 - Archive filtrable (client, année, statut, recherche), statut payé / en retard, **export CSV** pour la comptabilité
@@ -49,7 +60,7 @@ Logiciel de facturation suisse pour indépendants et petites structures du spect
    ```
    ou, sans git : bouton **Code → Download ZIP** sur GitHub, puis dézippez.
 
-Les dépendances (`flask`, `qrbill`, `reportlab`, `svglib`) s'installent automatiquement au premier lancement.
+Les dépendances (`flask`, `qrbill`, `reportlab`, `svglib`, `pypdf`) s'installent automatiquement au premier lancement.
 
 ## Lancement
 
@@ -91,11 +102,12 @@ Les données sont stockées dans le dossier `data/` du projet :
 |---|---|
 | `data/factures.db` | base SQLite : entreprise, réglages, clients, factures, devis, inventaire |
 | `data/pdf/AAAA/` | PDF des factures et devis, classés par année |
+| `data/pieces/` | pièces jointes des factures et devis (un dossier par document) |
 | `data/logo/` | votre logo |
 
 Le dossier `data/` est **exclu de git** (`.gitignore`) : vos clients, montants et le mot de passe SMTP ne sont jamais publiés sur GitHub. Le mot de passe SMTP est stocké en clair dans la base locale ; protégez l'accès à votre ordinateur.
 
-Dans le dossier de sauvegarde : copie de la base, `historique/` (une copie par jour, 30 jours par défaut) et tous les PDF. Pour restaurer sur un autre ordinateur, copiez `factures.db` dans `data/` et le dossier `PDF` dans `data/pdf/`.
+Dans le dossier de sauvegarde : copie de la base, `historique/` (une copie par jour, 30 jours par défaut), tous les PDF et le dossier `Pieces jointes`. Pour restaurer sur un autre ordinateur, copiez `factures.db` dans `data/`, le dossier `PDF` dans `data/pdf/` et le dossier `Pieces jointes` dans `data/pieces/`.
 
 ## Structure du projet
 
@@ -104,6 +116,7 @@ app.py           application Flask (routes, logique)
 db.py            schéma SQLite, migrations automatiques, numérotation
 pdfgen.py        PDF factures et devis (bulletin QR via qrbill)
 packlist.py      PDF liste de chargement et bon de retour
+attachments.py   pièces jointes (stockage, annexes du PDF)
 inventory.py     calcul des réservations et de la disponibilité
 mailer.py        e-mail HTML et envoi SMTP
 references.py    références de paiement QRR / SCOR

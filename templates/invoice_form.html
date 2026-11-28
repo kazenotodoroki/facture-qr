@@ -6,7 +6,7 @@
   <div><h1>{{ W ~ ' ' ~ inv.number if inv else ('Nouveau devis' if Q else 'Nouvelle facture') }}</h1>
     <div class="sub">Client → événement → heures, forfait / location ou les deux. {{ 'Le PDF du devis' if Q else 'Le PDF QR' }} est généré à l'enregistrement.</div></div>
 </div>
-<form method="post" id="f" autocomplete="off">
+<form method="post" id="f" autocomplete="off" enctype="multipart/form-data">
 <div class="card">
 
   <div class="step"><div class="n">1</div><div class="b">
@@ -129,6 +129,22 @@
   </div></div>
 
   <div class="step"><div class="n">5</div><div class="b">
+    <h3>Pièces jointes <span class="muted" style="font-weight:400">(optionnel : justificatifs, tickets, plans…)</span></h3>
+    {% if inv and n_atts %}<p class="muted" style="margin:-4px 0 10px">{{ n_atts }} pièce{{ 's' if n_atts > 1 }} déjà jointe{{ 's' if n_atts > 1 }} · à gérer sur la <a href="{{ url_for('invoice_view', iid=inv.id) }}#pieces">fiche du document</a>. Ajoutez-en d'autres ici :</p>{% endif %}
+    <label class="drop" id="drop">
+      <input type="file" name="files" id="files" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,application/pdf,image/*">
+      <span class="drop-t"><b>Glissez des fichiers ici</b> ou cliquez pour choisir · PDF ou images, 20 Mo max. par fichier</span>
+      <span class="drop-list" id="drop-list"></span>
+    </label>
+    <div class="row" style="gap:10px;margin-top:10px"><span class="muted">Les ajouter :</span>
+      <select name="att_mode" style="width:auto">
+        <option value="pdf">en annexe à la fin du PDF</option>
+        <option value="mail">en fichiers séparés dans l'e-mail</option>
+        <option value="interne">en interne seulement (non envoyés)</option>
+      </select></div>
+  </div></div>
+
+  <div class="step"><div class="n">6</div><div class="b">
     <h3>Remarque <span class="muted" style="font-weight:400">(optionnel, imprimée sur la facture)</span></h3>
     <textarea name="notes" style="min-height:60px" placeholder="ex. Selon devis du 2 octobre.">{{ inv.notes if inv }}</textarea>
   </div></div>
@@ -270,7 +286,7 @@ function addF(l){
   const [df, dt] = isNew ? defaultFrom() : [l.rent_from || '', l.rent_to || ''];
   const tr = document.createElement('tr');
   tr.innerHTML = `
-    <td><input type="text" name="f_label" list="flat-labels" placeholder="ex. Location console lumière" value="${q(l.rate_label)}">
+    <td><input type="text" name="f_label" list="flat-labels" placeholder="ex. Forfait création, transport…" value="${q(l.rate_label)}">
         <input type="hidden" name="f_item" value="${l.item_id ?? ''}"><div class="avail"></div></td>
     <td><input type="text" name="f_desc" placeholder="optionnel" value="${q(l.description)}"></td>
     <td class="narrow"><input type="date" name="f_from" value="${df}"></td>
@@ -302,6 +318,16 @@ function addF(l){
   $('#f-body').appendChild(tr);
   calc(); checkAll();
 }
+// ---- pièces jointes ----
+(() => {
+  const inp = $('#files'), drop = $('#drop'), list = $('#drop-list');
+  const show = () => { const fs = [...inp.files]; list.innerHTML = fs.map(f => `<span class="chip" style="cursor:default">${q(f.name)} <b>${f.size < 1048576 ? Math.max(1, Math.round(f.size/1024)) + ' Ko' : (f.size/1048576).toFixed(1) + ' Mo'}</b></span>`).join(''); drop.classList.toggle('has', fs.length > 0); };
+  inp.addEventListener('change', show);
+  ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => { if (e.dataTransfer.files.length) { inp.files = e.dataTransfer.files; show(); } });
+})();
+
 // ---- sélecteur de matériel ----
 const PRESET = {{ preset_items|tojson }};
 let pkAv = {}, pkCat = '';
@@ -489,9 +515,10 @@ async function loadClient(first){
   $('#client-info').innerHTML = [c.contact, [c.street, c.house_num].join(' ').trim(), [c.pcode, c.city].join(' ').trim(), c.email].filter(Boolean).join(' · ')
      + ` · <a href="/clients/${c.id}?next=${encodeURIComponent(location.pathname)}">modifier</a>`;
   $('#events').innerHTML = r.events.map(e => `<option value="${q(e)}">`).join('');
+  // suggestions des lignes libres : uniquement les forfaits déjà utilisés, jamais l'inventaire
+  // (le matériel s'ajoute avec le bouton « + Matériel de l'inventaire »)
   const invNames = new Set(ITEMS.map(i => norm(i.name)));
-  $('#flat-labels').innerHTML = ITEMS.map(i => `<option value="${q(i.name)}" label="${q([i.category, i.quantity + ' en stock', i.price_day ? fmt(i.price_day) + ' / jour' : ''].filter(Boolean).join(' · '))}">`).join('')
-    + (r.flat_labels || []).filter(e => !invNames.has(norm(e))).map(e => `<option value="${q(e)}">`).join('');
+  $('#flat-labels').innerHTML = (r.flat_labels || []).filter(e => !invNames.has(norm(e))).map(e => `<option value="${q(e)}">`).join('');
   $('#rates-hint').innerHTML = RATES.length ? 'Tarifs : ' + RATES.map(x => `${x.label} ${fmt(x.rate)}`).join(' · ')
      : `Aucun tarif pour ce client — <a href="/clients/${c.id}?next=${encodeURIComponent(location.pathname)}">en ajouter</a>`;
   if (!first) { $('#h-body').innerHTML=''; }
@@ -586,7 +613,6 @@ $('#f').addEventListener('submit', e => { if (!numOk) { e.preventDefault(); $('#
 dateChanged();
 
 (async () => {
-  $('#flat-labels').innerHTML = ITEMS.map(i => `<option value="${q(i.name)}" label="${q([i.category, i.quantity + ' en stock'].filter(Boolean).join(' · '))}">`).join('');
   if (existing.length) {
     const kinds = new Set(existing.map(l => l.kind || 'hours'));
     const m = kinds.size > 1 ? 'mixed' : (kinds.has('flat') ? 'flat' : 'hours');

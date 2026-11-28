@@ -137,7 +137,8 @@ def render_html(settings, client, invoice, logo_src=None, message=None, attachme
 </body></html>"""
 
 
-def send_invoice(settings, client, invoice, pdf_path, to_addrs, cc_addrs=(), message=None):
+def send_invoice(settings, client, invoice, pdf_path, to_addrs, cc_addrs=(), message=None, extra_files=()):
+    """extra_files : [(chemin, nom, type MIME)] envoyés en plus du PDF (pièces jointes « séparées »)."""
     if not settings.get("smtp_host"):
         raise RuntimeError("Serveur SMTP non configuré (Paramètres → E-mail).")
     sender_email = settings.get("company_email") or settings.get("smtp_user")
@@ -170,6 +171,10 @@ def send_invoice(settings, client, invoice, pdf_path, to_addrs, cc_addrs=(), mes
 
     msg.add_attachment(Path(pdf_path).read_bytes(), maintype="application", subtype="pdf",
                        filename=Path(pdf_path).name)
+    for fpath, fname, ftype in extra_files:
+        maintype, _, subtype_ = (ftype or mimetypes.guess_type(fname)[0] or "application/octet-stream").partition("/")
+        msg.add_attachment(Path(fpath).read_bytes(), maintype=maintype, subtype=subtype_ or "octet-stream",
+                           filename=fname)
 
     recipients = list(to_addrs) + list(cc_addrs)
     if settings.get("smtp_bcc_self") == "1" and sender_email:

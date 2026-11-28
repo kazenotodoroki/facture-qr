@@ -15,6 +15,7 @@ from threading import Timer
 from flask import (Flask, Response, abort, flash, jsonify, redirect, render_template,
                    request, send_file, url_for)
 
+import attachments
 import backup
 import db
 import inventory
@@ -23,10 +24,11 @@ import packlist
 from pdfgen import chf, fdate, fnum, generate_invoice_pdf, hours_between
 from references import format_reference, is_qr_iban, make_reference
 
-VERSION = "1.10 · 10.11.2026"
+VERSION = "1.12 · 28.11.2026"
 
 app = Flask(__name__)
 app.secret_key = "factureqr-local"
+app.config["MAX_CONTENT_LENGTH"] = 60 * 1024 * 1024   # envoi de pièces jointes (20 Mo par fichier)
 app.jinja_env.filters.update(chf=chf, fdate=fdate, fnum=fnum, fref=format_reference)
 
 UPLOAD_DIR = db.DATA_DIR / "logo"
@@ -41,6 +43,12 @@ def is_quote(inv):
 def doc_word(inv, cap=True):
     w = "devis" if is_quote(inv) else "facture"
     return w.capitalize() if cap else w
+
+
+@app.errorhandler(413)
+def too_large(_e):
+    flash("Envoi trop volumineux : 20 Mo maximum par fichier, 60 Mo par envoi.", "error")
+    return redirect(request.referrer or url_for("invoices"))
 
 
 @app.context_processor
@@ -198,7 +206,8 @@ def api_client(cid):
         rates = conn.execute("SELECT id,label,rate FROM rates WHERE client_id=? ORDER BY id", (cid,)).fetchall()
         events = conn.execute("""SELECT DISTINCT event_name FROM invoices WHERE client_id=? AND event_name!=''
             ORDER BY id DESC LIMIT 15""", (cid,)).fetchall()
-        flat = conn.execute("""SELECT rate_label FROM invoice_lines WHERE kind='flat' AND rate_label!=''
+        flat = conn.execute("""SELECT rate_label FROM invoice_lines
+            WHERE kind='flat' AND rate_label!='' AND item_id IS NULL
             GROUP BY rate_label ORDER BY MAX(id) DESC LIMIT 30""").fetchall()
     return jsonify(client=dict(c), rates=[dict(r) for r in rates], events=[e[0] for e in events],
                    flat_labels=[x[0] for x in flat])
@@ -253,10 +262,32 @@ def build_pdf(iid):
     path = out_dir / f"{doc_word(inv)}_{inv['number']}_{slug(snap['name'])}.pdf"
     if inv.get("pdf_path") and Path(inv["pdf_path"]) != path:
         Path(inv["pdf_path"]).unlink(missing_ok=True)
+    with db.connect() as conn:
+        atts = attachments.list_for(conn, iid)
+    annex = attachments.annex_list(atts)
+    if annex:   # les annexes sont signalées sous la remarque de la facture
+        inv = dict(inv, notes=(f"{inv.get('notes') or ''}\n{annex}").strip())
     generate_invoice_pdf(path, s, snap, inv, lines)
+    for w in attachments.append_to_pdf(path, atts, s, inv):
+        flash(w, "warn")
     with db.connect() as conn:
         conn.execute("UPDATE invoices SET pdf_path=? WHERE id=?", (str(path), iid))
     return path
+
+
+def _save_uploads(iid, files, mode="pdf"):
+    """Enregistre les fichiers envoyés ; signale les refus sans bloquer le reste."""
+    ok = 0
+    with db.connect() as conn:
+        for fs in files:
+            if not fs or not fs.filename:
+                continue
+            try:
+                attachments.save_upload(conn, iid, fs, mode)
+                ok += 1
+            except ValueError as exc:
+                flash(str(exc), "error")
+    return ok
 
 
 @app.route("/factures")
@@ -294,7 +325,8 @@ def _list_docs(doc_type):
         params.append(status)
     sql = sql.replace("SELECT i.*,", """SELECT i.*, (SELECT CASE WHEN COUNT(DISTINCT kind) > 1 THEN 'Heures + forfait'
                WHEN MAX(kind)='flat' THEN 'Forfait' ELSE 'Heures' END FROM invoice_lines WHERE invoice_id=i.id) AS kind_label,
-               (SELECT number FROM invoices x WHERE x.id=i.converted_invoice_id) AS invoice_number,""", 1)
+               (SELECT number FROM invoices x WHERE x.id=i.converted_invoice_id) AS invoice_number,
+               (SELECT COUNT(*) FROM attachments a WHERE a.invoice_id=i.id) AS n_att,""", 1)
     sql += " ORDER BY i.issue_date DESC, i.id DESC"
     with db.connect() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -365,7 +397,12 @@ def invoice_form(iid=None, doc_type="invoice"):
     with db.connect() as conn:
         items = [dict(r) for r in conn.execute("""SELECT id, name, category, reference, quantity, price_day
             FROM items WHERE archived=0 ORDER BY category COLLATE NOCASE, name COLLATE NOCASE""")]
+    n_atts = 0
+    if iid:
+        with db.connect() as conn:
+            n_atts = conn.execute("SELECT COUNT(*) FROM attachments WHERE invoice_id=?", (iid,)).fetchone()[0]
     return render_template("invoice_form.html", clients=[dict(c) for c in all_clients], inv=inv, lines=lines, items=items,
+                           n_atts=n_atts,
                            preset_items=preset_items,
                            preset_client=preset_client, payment_days=int(s.get("payment_days") or 30),
                            Q=doc_type == "quote", validity_days=int(s.get("quote_validity_days") or 30))
@@ -496,6 +533,9 @@ def _save_invoice(iid, s, doc_type="invoice"):
                              (unique_reference(conn, s["company_iban"], number, iid), iid))
         for i, l in enumerate(lines):
             _insert_line(conn, iid, i, l)
+    n_up = _save_uploads(iid, request.files.getlist("files"), f.get("att_mode", "pdf"))
+    if n_up:
+        flash(f"{n_up} pièce{'s' if n_up > 1 else ''} jointe{'s' if n_up > 1 else ''} ajoutée{'s' if n_up > 1 else ''}.", "ok")
     try:
         build_pdf(iid)
     except Exception as exc:
@@ -522,8 +562,11 @@ def invoice_view(iid):
             links["quote"] = dict(r) if r else None
     Q = is_quote(inv)
     n_rental = len(packlist.rental_lines(lines))
+    with db.connect() as conn:
+        atts = attachments.list_for(conn, iid)
     return render_template("invoice_view.html", inv=inv, lines=lines, client=snap, live_client=client, n_rental=n_rental,
-                           Q=Q, ST=QSTATUSES if Q else STATUSES, links=links,
+                           Q=Q, ST=QSTATUSES if Q else STATUSES, links=links, atts=atts,
+                           ATT_MODES=attachments.MODES, heic_ok=attachments.HEIC_OK,
                            subject=mailer.subject(s, snap, inv), message=mailer.message_text(s, snap, inv),
                            open_send=request.args.get("envoyer") == "1")
 
@@ -569,7 +612,10 @@ def invoice_send(iid):
     s[key] = request.form.get("subject") or s[key]
     path = Path(inv["pdf_path"]) if inv["pdf_path"] and Path(inv["pdf_path"]).exists() else build_pdf(iid)
     try:
-        mailer.send_invoice(s, snap, inv, path, to, cc, message=request.form.get("message"))
+        with db.connect() as conn:
+            extra = [(attachments.path_of(r), r["filename"], r["mime"]) for r in attachments.list_for(conn, iid)
+                     if r["mode"] == "mail" and attachments.path_of(r).exists()]
+        mailer.send_invoice(s, snap, inv, path, to, cc, message=request.form.get("message"), extra_files=extra)
     except Exception as exc:
         flash(f"Envoi impossible : {exc}", "error")
         return redirect(url_for("invoice_view", iid=iid, envoyer=1))
@@ -605,6 +651,7 @@ def _delete_invoices(ids):
             if not row:
                 continue
             conn.execute("DELETE FROM invoice_lines WHERE invoice_id=?", (iid,))
+            attachments.delete_all(conn, iid)
             conn.execute("DELETE FROM invoices WHERE id=?", (iid,))
             if row["pdf_path"]:
                 Path(row["pdf_path"]).unlink(missing_ok=True)
@@ -697,11 +744,80 @@ def quote_to_invoice(iid):
     nid, number = _copy_document(inv, lines, db.get_settings(), "invoice", quote_id=iid)
     with db.connect() as conn:
         conn.execute("UPDATE invoices SET status='accepté', converted_invoice_id=? WHERE id=?", (nid, iid))
+        attachments.copy_all(conn, iid, nid)
     build_pdf(nid)
     after_change()
     flash(f"Facture {number} créée depuis le devis {inv['number']}. Ajustez les heures réelles si besoin, "
           "puis enregistrez.", "ok")
     return redirect(url_for("invoice_form", iid=nid))
+
+
+# ------------------------------------------------------------------ pièces jointes
+def _att(iid, aid):
+    with db.connect() as conn:
+        row = conn.execute("SELECT * FROM attachments WHERE id=? AND invoice_id=?", (aid, iid)).fetchone()
+    return dict(row) if row else abort(404)
+
+
+def _after_att_change(iid):
+    try:
+        build_pdf(iid)
+    except Exception as exc:
+        flash(f"Le PDF n'a pas pu être régénéré : {exc}", "error")
+    after_change()
+    return redirect(url_for("invoice_view", iid=iid) + "#pieces")
+
+
+@app.post("/factures/<int:iid>/pieces")
+def attachment_upload(iid):
+    _load_invoice(iid)
+    n = _save_uploads(iid, request.files.getlist("files"), request.form.get("mode", "pdf"))
+    if n:
+        flash(f"{n} pièce{'s' if n > 1 else ''} jointe{'s' if n > 1 else ''} ajoutée{'s' if n > 1 else ''}.", "ok")
+    elif not any(f.filename for f in request.files.getlist("files")):
+        flash("Choisissez au moins un fichier.", "error")
+    return _after_att_change(iid)
+
+
+@app.route("/factures/<int:iid>/pieces/<int:aid>")
+def attachment_file(iid, aid):
+    row = _att(iid, aid)
+    p = attachments.path_of(row)
+    if not p.exists():
+        abort(404)
+    return send_file(p, mimetype=row["mime"] or None, as_attachment=request.args.get("dl") == "1",
+                     download_name=row["filename"])
+
+
+@app.post("/factures/<int:iid>/pieces/<int:aid>")
+def attachment_update(iid, aid):
+    row = _att(iid, aid)
+    label = request.form.get("label", row["label"]).strip()[:120]
+    mode = request.form.get("mode", row["mode"])
+    if mode not in attachments.MODES:
+        mode = row["mode"]
+    with db.connect() as conn:
+        conn.execute("UPDATE attachments SET label=?, mode=? WHERE id=?", (label, mode, aid))
+        move = request.form.get("move")
+        if move in ("up", "down"):
+            rows = attachments.list_for(conn, iid)
+            ids = [r["id"] for r in rows]
+            k = ids.index(aid)
+            j = k - 1 if move == "up" else k + 1
+            if 0 <= j < len(ids):
+                ids[k], ids[j] = ids[j], ids[k]
+                for pos, x in enumerate(ids):
+                    conn.execute("UPDATE attachments SET position=? WHERE id=?", (pos, x))
+    return _after_att_change(iid)
+
+
+@app.post("/factures/<int:iid>/pieces/<int:aid>/supprimer")
+def attachment_delete(iid, aid):
+    row = _att(iid, aid)
+    with db.connect() as conn:
+        attachments.delete_one(conn, aid)
+    flash(f"Pièce « {row['label'] or row['filename']} » retirée.", "ok")
+    return _after_att_change(iid)
 
 
 # ------------------------------------------------------------------ inventaire
@@ -970,6 +1086,11 @@ def backup_now():
     st = backup.run_backup(db.get_settings())
     flash(st["message"], "ok" if st["ok"] else "error")
     return redirect(url_for("settings", tab="backup"))
+
+
+@app.route("/favicon.ico")
+def favicon():
+    return send_file(Path(app.static_folder) / "favicon.ico", mimetype="image/vnd.microsoft.icon")
 
 
 @app.route("/logo")

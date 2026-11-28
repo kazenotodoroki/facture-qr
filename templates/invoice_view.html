@@ -90,6 +90,55 @@
   </div>
 </div>
 
+<div class="card" id="pieces" style="margin-top:18px">
+  <div class="row" style="justify-content:space-between;margin-bottom:6px">
+    <h2 style="margin:0">Pièces jointes{% if atts %} <span class="muted" style="font-weight:400">· {{ atts|length }}</span>{% endif %}</h2>
+    <span class="hint" style="margin:0">Justificatifs de frais, tickets, plans, photos… (PDF ou images)</span>
+  </div>
+  {% if atts %}
+  <div class="att-list">
+    {% for a in atts %}
+    <div class="att">
+      <a class="att-thumb" href="{{ url_for('attachment_file', iid=inv.id, aid=a.id) }}" target="_blank" title="Ouvrir">
+        {% if a.mime.startswith('image/') %}<img src="{{ url_for('attachment_file', iid=inv.id, aid=a.id) }}" alt="" loading="lazy">
+        {% else %}<span class="att-pdf">PDF</span>{% endif %}</a>
+      <form method="post" action="{{ url_for('attachment_update', iid=inv.id, aid=a.id) }}" class="att-body">
+        <input type="text" name="label" value="{{ a.label }}" placeholder="Libellé" onchange="this.form.submit()" title="Libellé affiché sur la facture">
+        <div class="muted att-meta">{{ a.filename }} · {{ '%.1f'|format(a.size / 1048576) if a.size >= 104858 else ((a.size / 1024)|round|int ~ ' Ko') }}{{ ' Mo' if a.size >= 104858 }}</div>
+        <div class="row" style="gap:6px;margin-top:6px">
+          <select name="mode" onchange="this.form.submit()" class="att-mode m-{{ a.mode }}">
+            {% for k, lab in ATT_MODES.items() %}<option value="{{ k }}" {{ 'selected' if a.mode == k }}>{{ lab }}</option>{% endfor %}
+          </select>
+          {% if not loop.first %}<button class="btn sm ghost" name="move" value="up" title="Monter">↑</button>{% endif %}
+          {% if not loop.last %}<button class="btn sm ghost" name="move" value="down" title="Descendre">↓</button>{% endif %}
+          <button class="btn sm ghost danger" formaction="{{ url_for('attachment_delete', iid=inv.id, aid=a.id) }}"
+                  onclick="return confirm('Retirer « {{ (a.label or a.filename)|replace("'", " ") }} » ?')" title="Retirer">Retirer</button>
+        </div>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted" style="margin:4px 0 12px">Aucune pièce jointe.</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('attachment_upload', iid=inv.id) }}" enctype="multipart/form-data" class="att-up">
+    <label class="drop" id="drop">
+      <input type="file" name="files" id="files" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,application/pdf,image/*">
+      <span class="drop-t"><b>Glissez des fichiers ici</b> ou cliquez pour choisir · 20 Mo max. par fichier{% if not heic_ok %} · photos iPhone : exportez en JPG{% endif %}</span>
+      <span class="drop-list" id="drop-list"></span>
+    </label>
+    <div class="row" style="gap:10px;margin-top:10px">
+      <span class="muted">Ajouter</span>
+      <select name="mode" style="width:auto">
+        <option value="pdf">en annexe à la fin du PDF</option>
+        <option value="mail">en fichiers séparés dans l'e-mail</option>
+        <option value="interne">en interne seulement (non envoyés)</option>
+      </select>
+      <button class="btn primary" id="up-btn" disabled>Joindre</button>
+    </div>
+  </form>
+</div>
+
 <dialog id="del" style="width:min(440px,94vw)">
   <form method="post" action="{{ url_for('invoice_delete', iid=inv.id) }}" style="padding:24px">
     <h2>Supprimer {{ 'le devis' if Q else 'la facture' }} {{ inv.number }} ?</h2>
@@ -121,7 +170,11 @@
       <div class="field"><label>Copie</label><input type="text" name="cc" value="{{ live_client.cc_email or '' }}"></div>
       <div class="field"><label>Objet</label><input type="text" name="subject" value="{{ subject }}"></div>
       <div class="field"><label>Message</label><textarea name="message" id="msg" style="min-height:170px">{{ message }}</textarea></div>
-      <div class="hint" style="margin-bottom:16px">PDF joint : {{ inv.pdf_path.split('/')[-1].split('\\')[-1] }}</div>
+      {% set n_pdf = atts|selectattr('mode', 'equalto', 'pdf')|list|length %}
+      {% set sep = atts|selectattr('mode', 'equalto', 'mail')|list %}
+      <div class="hint" style="margin-bottom:16px">Pièces jointes de l'e-mail :<br>
+        · {{ inv.pdf_path.split('/')[-1].split('\\')[-1] }}{% if n_pdf %} <span class="muted">(avec {{ n_pdf }} annexe{{ 's' if n_pdf > 1 }})</span>{% endif %}
+        {% for a in sep %}<br>· {{ a.filename }}{% endfor %}</div>
       {% if not S.smtp_host %}<div class="flash warn">Serveur e-mail non configuré. <a href="{{ url_for('settings', tab='mail') }}">Paramètres →</a></div>{% endif %}
       <div class="row" style="justify-content:flex-end">
         <button type="button" class="btn ghost" onclick="document.getElementById('send').close()">Annuler</button>
@@ -142,5 +195,14 @@ let t; document.getElementById('msg').addEventListener('input', e => {
   }, 350);
 });
 {% if open_send %}openSend();{% endif %}
+(() => {
+  const inp = document.getElementById('files'), drop = document.getElementById('drop'), list = document.getElementById('drop-list'), btn = document.getElementById('up-btn');
+  const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const show = () => { const fs = [...inp.files]; list.innerHTML = fs.map(f => `<span class="chip" style="cursor:default">${esc(f.name)} <b>${f.size < 1048576 ? Math.max(1, Math.round(f.size/1024)) + ' Ko' : (f.size/1048576).toFixed(1) + ' Mo'}</b></span>`).join(''); drop.classList.toggle('has', fs.length > 0); btn.disabled = !fs.length; btn.textContent = fs.length ? `Joindre ${fs.length} fichier${fs.length > 1 ? 's' : ''}` : 'Joindre'; };
+  inp.addEventListener('change', show);
+  ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => { if (e.dataTransfer.files.length) { inp.files = e.dataTransfer.files; show(); } });
+})();
 </script>
 {% endblock %}

@@ -11,7 +11,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from db import DB_PATH, PDF_DIR
+from db import DATA_DIR, DB_PATH, PDF_DIR
 
 _lock = threading.Lock()
 last_status = {"ok": None, "when": "", "message": "Jamais sauvegardé"}
@@ -57,6 +57,19 @@ def run_backup(settings) -> dict:
                     if not (PDF_DIR / out.relative_to(root / "PDF")).exists():
                         out.unlink(missing_ok=True)
                         removed += 1
+            # 5) pièces jointes des factures (justificatifs) : même principe
+            att_dir = DATA_DIR / "pieces"
+            if att_dir.exists():
+                for f in att_dir.rglob("*"):
+                    if f.is_file():
+                        out = root / "Pieces jointes" / f.relative_to(att_dir)
+                        if not out.exists() or out.stat().st_mtime < f.stat().st_mtime:
+                            out.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(f, out)
+            if (root / "Pieces jointes").exists():
+                for out in (root / "Pieces jointes").rglob("*"):
+                    if out.is_file() and not (att_dir / out.relative_to(root / "Pieces jointes")).exists():
+                        out.unlink(missing_ok=True)
             extra = f", {removed} retirés" if removed else ""
             last_status.update(ok=True, when=f"{datetime.now():%d.%m.%Y %H:%M}",
                                message=f"Sauvegardé dans {root} ({n} PDF copiés{extra})")
